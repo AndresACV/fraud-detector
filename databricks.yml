@@ -24,13 +24,29 @@ resources:
           spec:
             client: "3"
 
-    # Pipeline medallion. Por ahora solo la capa bronze.
+    # Pipeline medallion: bronze -> silver -> gold.
     fraud_pipeline:
       name: fraud_pipeline
       tasks:
         - task_key: bronze
           spark_python_task:
             python_file: src/fraud_detector/jobs/bronze_job.py
+            parameters:
+              - "${workspace.file_path}/src"
+          environment_key: default
+        - task_key: silver
+          depends_on:
+            - task_key: bronze
+          spark_python_task:
+            python_file: src/fraud_detector/jobs/silver_job.py
+            parameters:
+              - "${workspace.file_path}/src"
+          environment_key: default
+        - task_key: gold
+          depends_on:
+            - task_key: silver
+          spark_python_task:
+            python_file: src/fraud_detector/jobs/gold_job.py
             parameters:
               - "${workspace.file_path}/src"
           environment_key: default
