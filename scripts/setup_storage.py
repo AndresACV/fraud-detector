@@ -14,8 +14,9 @@ def main() -> None:
     for schema in ("raw", "bronze", "silver", "gold"):
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS fraud_detector.{schema}")
     spark.sql("CREATE VOLUME IF NOT EXISTS fraud_detector.raw.landing")
+    spark.sql("CREATE VOLUME IF NOT EXISTS fraud_detector.gold.exports")
 
-    print("[setup] catalogo, schemas y volume listos")
+    print("[setup] catalogo, schemas y volumenes listos")
 
 
 if __name__ == "__main__":

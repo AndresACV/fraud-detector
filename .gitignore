@@ -238,3 +238,7 @@ mlruns/
 
 # Databricks CLI / bundles
 .databricks/
+
+# Excepcion: la muestra Parquet SI se versiona porque viaja con la Databricks App
+!app/data/
+!app/data/scored_sample.parquet

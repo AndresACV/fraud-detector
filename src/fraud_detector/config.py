@@ -28,6 +28,11 @@ SILVER_TABLE = f"{CATALOG}.{SILVER_SCHEMA}.transactions"
 GOLD_FEATURES_TABLE = f"{CATALOG}.{GOLD_SCHEMA}.features"
 GOLD_SCORED_TABLE = f"{CATALOG}.{GOLD_SCHEMA}.scored"
 
+# --- Export para la app Streamlit ---
+EXPORT_VOLUME = "exports"
+EXPORT_VOLUME_PATH = f"/Volumes/{CATALOG}/{GOLD_SCHEMA}/{EXPORT_VOLUME}"
+EXPORT_PARQUET_NAME = "scored_sample.parquet"
+
 # --- Dominio ---
 # El fraude en PaySim solo ocurre en estos dos tipos de transaccion.
 FRAUD_PRONE_TYPES = ("TRANSFER", "CASH_OUT")

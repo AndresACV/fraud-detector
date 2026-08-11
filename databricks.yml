@@ -54,3 +54,25 @@ resources:
         - environment_key: default
           spec:
             client: "3"
+
+    # Genera la muestra Parquet para la app Streamlit (correr despues del pipeline).
+    export_app_data:
+      name: export_app_data
+      tasks:
+        - task_key: export
+          spark_python_task:
+            python_file: src/fraud_detector/jobs/export_job.py
+            parameters:
+              - "${workspace.file_path}/src"
+          environment_key: default
+      environments:
+        - environment_key: default
+          spec:
+            client: "3"
+
+  # Databricks App: explorador visual de fraude (Streamlit).
+  apps:
+    fraud_explorer:
+      name: fraud-explorer
+      description: "Radar de Fraude - explorador visual interactivo de PaySim"
+      source_code_path: ./app

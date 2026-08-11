@@ -14,7 +14,7 @@
 | **Alcance ML** | Entrenar **solo sobre `TRANSFER` + `CASH_OUT`** (donde vive el fraude; más simple) |
 | **Algoritmo** | **Isolation Forest** (scikit-learn) con muestreo — el más convencional y directo |
 | **Persistencia modelo** | **Databricks Model Registry (MLflow en Unity Catalog)** |
-| **Streamlit ↔ Gold** | **Export a Parquet** (app ligera y portable) |
+| **Visualización** | **Databricks App (Streamlit)** que lee un **Parquet** exportado de `gold.scored` |
 | **Almacenamiento** | **Nuevo catálogo** `fraud_detector` con schemas `raw`, `bronze`, `silver`, `gold` |
 
 ---
