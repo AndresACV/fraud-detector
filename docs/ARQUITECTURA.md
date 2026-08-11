@@ -5,6 +5,20 @@
 
 ---
 
+## 0. Decisiones confirmadas
+
+| Tema | Decisión |
+|---|---|
+| **Kaggle** | `KAGGLE_USERNAME = andrscalvovargas`, `KAGGLE_API_TOKEN` = key, en `.env` local |
+| **Ingesta** | **Opción A**: bootstrap local descarga y sube el CSV al Volume |
+| **Alcance ML** | Entrenar **solo sobre `TRANSFER` + `CASH_OUT`** (donde vive el fraude; más simple) |
+| **Algoritmo** | **Isolation Forest** (scikit-learn) con muestreo — el más convencional y directo |
+| **Persistencia modelo** | **Databricks Model Registry (MLflow en Unity Catalog)** |
+| **Streamlit ↔ Gold** | **Export a Parquet** (app ligera y portable) |
+| **Almacenamiento** | **Nuevo catálogo** `fraud_detector` con schemas `raw`, `bronze`, `silver`, `gold` |
+
+---
+
 ## 1. Objetivo
 
 Construir un pipeline de datos **Bronze → Silver → Gold** en **Databricks Free Edition**
@@ -77,13 +91,14 @@ Datos **simulados** de transacciones de dinero móvil, diseñados para investiga
 
 ```mermaid
 flowchart LR
-    K["Kaggle PaySim1<br/>CSV ~470MB"] -->|Kaggle API| V["UC Volume<br/>landing/raw"]
-    V --> B["Bronze<br/>bronze.transactions<br/>Delta"]
-    B --> S["Silver<br/>silver.transactions<br/>Delta limpio"]
-    S --> G["Gold<br/>gold.features + gold.scored<br/>Delta listo para ML"]
-    G --> ML["Modelo no supervisado<br/>Isolation Forest"]
+    K["Kaggle PaySim1<br/>CSV ~470MB"] -->|Kaggle API| V["UC Volume<br/>fraud_detector.raw.landing"]
+    V --> B["Bronze<br/>fraud_detector.bronze.transactions"]
+    B --> S["Silver<br/>fraud_detector.silver.transactions"]
+    S --> G["Gold<br/>fraud_detector.gold.features + scored"]
+    G --> ML["Isolation Forest<br/>+ Model Registry"]
     ML --> G
-    G --> ST["App Streamlit<br/>exploracion interactiva"]
+    G --> P["Export Parquet"]
+    P --> ST["App Streamlit<br/>exploracion interactiva"]
 
     subgraph JOB["Databricks Job (orquestacion)"]
         B
@@ -98,20 +113,16 @@ flowchart LR
 
 ## 5. Ingesta de datos (Kaggle → Volume)
 
-- Credencial: `KAGGLE_API_TOKEN` en `.env` local.
-- Estrategia: un paso de **bootstrap** descarga el dataset desde Kaggle y lo sube a un
-  **Volume de Unity Catalog** (`/Volumes/workspace/fraud_raw/landing/`).
+- Credenciales (en `.env` local, fuera de git):
+  - `KAGGLE_USERNAME = andrscalvovargas`
+  - `KAGGLE_API_TOKEN` = el `key` de la API de Kaggle.
+- **Opción A (confirmada):** un paso de **bootstrap local** (`scripts/bootstrap_data.py`) descarga el
+  dataset desde Kaggle con la CLI/API y lo sube al **Volume de Unity Catalog**
+  `/Volumes/fraud_detector/raw/landing/`.
 - Es **idempotente**: si el archivo ya está en el Volume, no se vuelve a descargar.
 
-> ⚠️ **Punto abierto:** la API oficial de Kaggle normalmente requiere **usuario + key**
-> (`KAGGLE_USERNAME` + `KAGGLE_KEY`) o el archivo `kaggle.json`. Necesitamos confirmar si
-> `KAGGLE_API_TOKEN` contiene el `key` y de dónde sale el `username`. Ver §14 y §16.
-
-**Decisión de dónde corre la descarga:**
-- **Opción A (recomendada para simplicidad):** bootstrap local con CLI que sube el CSV al Volume una sola vez.
-- **Opción B (más cloud-native):** el propio Job descarga desde Kaggle usando **Databricks Secrets**.
-
-Recomendación inicial: **Opción A** por ser más simple y didáctica para principiantes; migrable a B después.
+> Nota de implementación: la librería `kaggle` lee `KAGGLE_USERNAME` y `KAGGLE_KEY` del entorno.
+> El bootstrap mapeará `KAGGLE_API_TOKEN` → `KAGGLE_KEY` al cargar el `.env`.
 
 ---
 
@@ -124,7 +135,7 @@ Recomendación inicial: **Opción A** por ser más simple y didáctica para prin
 - Lee el CSV desde el Volume con **esquema explícito** (no inferido, para evitar sorpresas de tipos).
 - No filtra ni corrige datos; conserva el crudo.
 - Agrega columnas de metadata: `_ingestion_timestamp`, `_source_file`.
-- Escribe como Delta: `workspace.fraud_bronze.transactions`.
+- Escribe como Delta: `fraud_detector.bronze.transactions`.
 
 **Principio:** Bronze es la "fuente de verdad reproducible". Si algo falla aguas abajo, siempre podemos reprocesar desde aquí.
 
@@ -143,7 +154,7 @@ Recomendación inicial: **Opción A** por ser más simple y didáctica para prin
 - Marca cuentas de comercio (`is_merchant_dest` = destino inicia con `M`).
 - Validaciones de calidad (montos no negativos, no nulos en campos clave) con conteo de descartes.
 - **Importante:** `is_fraud` se **mantiene en una tabla/columna separada de referencia** y NO se propaga como feature hacia Gold para el entrenamiento.
-- Escribe Delta: `workspace.fraud_silver.transactions`.
+- Escribe Delta: `fraud_detector.silver.transactions`.
 
 ---
 
@@ -160,16 +171,16 @@ Recomendación inicial: **Opción A** por ser más simple y didáctica para prin
 - **Flags de saldo cero** en origen/destino.
 - **Codificación de `type`** (one-hot o índice).
 - **Ratios/transformaciones** de `amount` (ej. log del monto).
-- Foco en `TRANSFER` y `CASH_OUT` (donde vive el fraude) — decisión a validar (ver §16).
+- **Alcance confirmado:** el entrenamiento se hace **solo sobre `TRANSFER` + `CASH_OUT`**
+  (los únicos tipos donde existe fraude en PaySim). Simplifica el problema y reduce el volumen.
 
 ### Salidas
-- `workspace.fraud_gold.features` — tabla de features (sin etiqueta) para entrenar.
-- `workspace.fraud_gold.scored` — cada transacción con su `anomaly_score` y `is_anomaly` (según umbral), **junto** con `is_fraud` real para evaluación en la app.
+- `fraud_detector.gold.features` — tabla de features (sin etiqueta) para entrenar.
+- `fraud_detector.gold.scored` — cada transacción con su `anomaly_score` y `is_anomaly` (según umbral), **junto** con `is_fraud` real para evaluación en la app.
 
 > **Nota de diseño:** para respetar la restricción de "3 archivos (bronze/silver/gold)",
-> el **entrenamiento + scoring del modelo vive dentro de `gold.py`**, en un módulo/función
-> claramente separado (`model.py` importado por gold). Alternativa futura: extraerlo a un 4º
-> paso del Job. Decisión abierta en §16.
+> el **entrenamiento + scoring del modelo vive dentro de `gold.py`**, apoyándose en un módulo
+> separado (`src/ml/model.py`). Alternativa futura: extraerlo a un 4º paso del Job.
 
 ---
 
@@ -179,12 +190,10 @@ Recomendación inicial: **Opción A** por ser más simple y didáctica para prin
 Detección de **anomalías**: el modelo aprende el patrón de las transacciones "normales" y
 asigna un **score de anomalía** alto a las que se desvían. **No ve `isFraud` durante el entrenamiento.**
 
-### Algoritmo propuesto
-- **Principal: Isolation Forest** (scikit-learn) — estándar, intuitivo y explicable para principiantes.
-  - Consideración de escala: PaySim tiene ~6.3M filas. Se entrena sobre una **muestra representativa**
-    (o el subconjunto `TRANSFER`/`CASH_OUT`) y se puntúa el resto. A validar.
-- **Alternativa Spark-native (escalable):** anomalía por **distancia a centroides de KMeans** (Spark MLlib),
-  totalmente distribuido. Útil si queremos evitar muestreo.
+### Algoritmo (confirmado)
+- **Isolation Forest** (scikit-learn) — el más convencional, intuitivo y explicable para principiantes.
+  - Escala: como solo usamos `TRANSFER` + `CASH_OUT`, el volumen baja mucho; si sigue siendo
+    grande, se entrena sobre una **muestra representativa** y se puntúa el resto.
 
 ### Evaluación (aquí SÍ usamos `isFraud`)
 - Ordenar por `anomaly_score` y comparar contra `is_fraud` real.
@@ -192,9 +201,9 @@ asigna un **score de anomalía** alto a las que se desvían. **No ve `isFraud` d
 - **Matriz de confusión** en función del umbral elegido.
 - Comparación opcional contra `isFlaggedFraud` (la regla naive del dataset).
 
-### Persistencia del modelo
-- Guardar el modelo entrenado (ej. con MLflow o como artefacto en un Volume) para que Streamlit
-  no tenga que reentrenar. Decisión de implementación en §16.
+### Persistencia del modelo (confirmado)
+- Se registra el modelo entrenado en el **Databricks Model Registry (MLflow sobre Unity Catalog)**,
+  para versionarlo y reutilizarlo sin reentrenar.
 
 ---
 
@@ -218,7 +227,7 @@ flowchart LR
 fraud-detector/
 ├── README.md
 ├── LICENSE
-├── .env                      # KAGGLE_API_TOKEN (NO se versiona)
+├── .env                      # KAGGLE_USERNAME + KAGGLE_API_TOKEN (NO se versiona)
 ├── .gitignore
 ├── databricks.yml            # Databricks Asset Bundle (define el Job)
 ├── requirements.txt          # deps locales (streamlit, kaggle, etc.)
@@ -244,7 +253,8 @@ fraud-detector/
 
 ## 12. Visualización — App Streamlit interactiva
 
-**Archivo:** `app/streamlit_app.py`. Se conecta a Gold (vía `databricks-sql-connector` o un export Parquet/muestra).
+**Archivo:** `app/streamlit_app.py`. Lee un **export Parquet** generado desde Gold (decisión confirmada:
+app ligera y portable, sin conexión en vivo al warehouse).
 
 ### Experiencia central (lo más importante e interactivo)
 1. **Slider de umbral de anomalía**: al moverlo, en vivo:
@@ -266,24 +276,25 @@ sin leer código.
 
 ## 13. Almacenamiento y nomenclatura (Unity Catalog)
 
-- **Catálogo:** `workspace` (default de Free Edition).
-- **Volume raw:** `workspace.fraud_raw.landing` → `/Volumes/workspace/fraud_raw/landing/`.
+- **Catálogo (nuevo):** `fraud_detector`.
+- **Volume raw:** `fraud_detector.raw.landing` → `/Volumes/fraud_detector/raw/landing/`.
 - **Schemas / tablas:**
-  - `workspace.fraud_bronze.transactions`
-  - `workspace.fraud_silver.transactions`
-  - `workspace.fraud_gold.features`
-  - `workspace.fraud_gold.scored`
+  - `fraud_detector.bronze.transactions`
+  - `fraud_detector.silver.transactions`
+  - `fraud_detector.gold.features`
+  - `fraud_detector.gold.scored`
 
-> Ajustable si Free Edition impone restricciones de creación de catálogos/schemas.
+> Si Free Edition restringe la creación de catálogos, se cae de vuelta al catálogo `workspace`
+> con schemas `fraud_bronze` / `fraud_silver` / `fraud_gold`.
 
 ---
 
 ## 14. Autenticación y secretos
 
 - **Databricks:** autenticación por **Databricks CLI** (perfil configurado con `databricks configure` / OAuth).
-- **Kaggle:** `KAGGLE_API_TOKEN` en `.env` local (fuera de git vía `.gitignore`).
-- Si se elige la Opción B (§5), las credenciales de Kaggle se guardan como **Databricks Secrets**
-  y el Job las lee en tiempo de ejecución.
+- **Kaggle:** en `.env` local (fuera de git vía `.gitignore`):
+  - `KAGGLE_USERNAME = andrscalvovargas`
+  - `KAGGLE_API_TOKEN` = el `key` de la API.
 - **Nunca** se versionan credenciales ni el CSV crudo.
 
 ---
@@ -300,20 +311,18 @@ sin leer código.
 
 ---
 
-## 16. Puntos abiertos / decisiones a confirmar
+## 16. Decisiones cerradas
 
-1. **Token de Kaggle:** ¿`KAGGLE_API_TOKEN` es el `key`? ¿Cómo obtenemos el `KAGGLE_USERNAME`?
-   ¿Prefieres usar `kaggle.json` en su lugar?
-2. **Descarga:** ¿Opción A (bootstrap local, recomendada) u Opción B (Job descarga con Secrets)?
-3. **Alcance de datos para ML:** ¿Entrenamos sobre **todas** las transacciones o solo `TRANSFER` + `CASH_OUT`
-   (donde ocurre el fraude)? Afecta realismo vs. rendimiento.
-4. **Escala del modelo:** Isolation Forest con **muestreo** (más simple) vs. KMeans **Spark-native**
-   (sin muestreo, más escalable). ¿Preferencia?
-5. **Ubicación del modelo:** ¿dentro de `gold.py` (mantiene 3 archivos) o como **4ª tarea** del Job (más limpio)?
-6. **Persistencia del modelo:** ¿MLflow o artefacto en Volume?
-7. **Conexión de Streamlit a Gold:** ¿`databricks-sql-connector` en vivo o **export a Parquet/muestra**
-   para que la app sea ligera y portable?
-8. **Nombres de catálogo/schema:** ¿te sirve el esquema propuesto en §13?
+Todos los puntos previamente abiertos quedaron resueltos (ver §0):
+
+1. **Kaggle:** `KAGGLE_USERNAME = andrscalvovargas` + `KAGGLE_API_TOKEN` (key) en `.env`.
+2. **Descarga:** Opción A — bootstrap local sube el CSV al Volume.
+3. **Alcance ML:** solo `TRANSFER` + `CASH_OUT`.
+4. **Algoritmo:** Isolation Forest (scikit-learn) con muestreo si hace falta.
+5. **Ubicación del modelo:** dentro de `gold.py`, apoyado en `src/ml/model.py`.
+6. **Persistencia:** Databricks Model Registry (MLflow / Unity Catalog).
+7. **Streamlit:** lee export Parquet de Gold.
+8. **Almacenamiento:** catálogo nuevo `fraud_detector` con schemas `raw/bronze/silver/gold`.
 
 ---
 
