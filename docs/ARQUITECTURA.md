@@ -44,6 +44,8 @@ resultados y entender el compromiso entre detectar fraude y generar falsas alarm
 - Orquestación como un **Databricks Job** con 3 tareas encadenadas.
 - Despliegue reproducible con **Databricks Asset Bundles** vía CLI.
 - App **Streamlit** interactiva conectada a la capa Gold.
+- **Arquitectura limpia**: transformaciones puras (DataFrame → DataFrame) separadas de la E/S.
+- **Unit testing por tiers**: lógica Python pura en local (sin Java) y transformaciones Spark en Databricks vía CLI.
 
 ### Fuera del alcance (por ahora)
 - Streaming / ingesta en tiempo real (el dataset es un archivo estático).
@@ -128,7 +130,8 @@ flowchart LR
 
 ## 6. Capa Bronze — datos crudos
 
-**Archivo:** `src/pipeline/bronze.py`
+**Archivo (transformación pura):** `src/fraud_detector/transformations/bronze.py`
+**Archivo (job / E-S):** `src/fraud_detector/jobs/bronze_job.py`
 
 **Responsabilidad:** ingerir el CSV tal cual, con mínimas transformaciones, priorizando **trazabilidad**.
 
@@ -143,7 +146,8 @@ flowchart LR
 
 ## 7. Capa Silver — datos limpios
 
-**Archivo:** `src/pipeline/silver.py`
+**Archivo (transformación pura):** `src/fraud_detector/transformations/silver.py`
+**Archivo (job / E-S):** `src/fraud_detector/jobs/silver_job.py`
 
 **Responsabilidad:** limpiar, tipar y estandarizar. Datos **confiables y consistentes**.
 
@@ -160,7 +164,8 @@ flowchart LR
 
 ## 8. Capa Gold — features listos para ML
 
-**Archivo:** `src/pipeline/gold.py`
+**Archivo (transformación pura):** `src/fraud_detector/transformations/gold.py`
+**Archivo (job / E-S + scoring):** `src/fraud_detector/jobs/gold_job.py`
 
 **Responsabilidad:** construir el **conjunto de features** para el modelo y ejecutar el **scoring**.
 
@@ -178,9 +183,9 @@ flowchart LR
 - `fraud_detector.gold.features` — tabla de features (sin etiqueta) para entrenar.
 - `fraud_detector.gold.scored` — cada transacción con su `anomaly_score` y `is_anomaly` (según umbral), **junto** con `is_fraud` real para evaluación en la app.
 
-> **Nota de diseño:** para respetar la restricción de "3 archivos (bronze/silver/gold)",
-> el **entrenamiento + scoring del modelo vive dentro de `gold.py`**, apoyándose en un módulo
-> separado (`src/ml/model.py`). Alternativa futura: extraerlo a un 4º paso del Job.
+> **Nota de diseño:** para respetar la restricción de "3 pasos (bronze/silver/gold)",
+> el **entrenamiento + scoring del modelo vive en `gold_job.py`**, apoyándose en un módulo
+> separado y testeable (`src/fraud_detector/ml/model.py`). Alternativa futura: extraerlo a un 4º paso del Job.
 
 ---
 
@@ -221,30 +226,52 @@ flowchart LR
 
 ---
 
-## 11. Estructura del repositorio (propuesta)
+## 11. Estructura del repositorio (arquitectura limpia)
+
+**Principio clave:** separar **transformaciones puras** (reciben un DataFrame y devuelven un DataFrame,
+sin leer ni escribir nada) de los **jobs** (que hacen E/S: leer del Volume/tablas, invocar la
+transformación y escribir el resultado). Así las transformaciones se prueban con DataFrames pequeños
+en memoria, sin depender de Databricks ni de Kaggle.
 
 ```
 fraud-detector/
 ├── README.md
 ├── LICENSE
-├── .env                      # KAGGLE_USERNAME + KAGGLE_API_TOKEN (NO se versiona)
+├── .env                       # KAGGLE_USERNAME + KAGGLE_API_TOKEN (NO se versiona)
 ├── .gitignore
-├── databricks.yml            # Databricks Asset Bundle (define el Job)
-├── requirements.txt          # deps locales (streamlit, kaggle, etc.)
+├── pyproject.toml             # config del paquete, pytest y herramientas
+├── requirements.txt           # deps de runtime (pyspark, scikit-learn, mlflow, streamlit...)
+├── requirements-dev.txt       # deps de desarrollo (pytest, chispa...)
+├── databricks.yml             # Databricks Asset Bundle (define el Job)
 ├── docs/
-│   └── ARQUITECTURA.md       # este documento
-├── data/                     # (opcional) landing local antes de subir al Volume
+│   └── ARQUITECTURA.md        # este documento
+├── data/                      # (opcional) landing local; ignorado por git
 ├── scripts/
-│   └── bootstrap_data.py     # descarga Kaggle -> sube al UC Volume
+│   └── bootstrap_data.py      # descarga Kaggle -> sube al UC Volume
 ├── src/
-│   ├── pipeline/
-│   │   ├── bronze.py
-│   │   ├── silver.py
-│   │   └── gold.py
-│   └── ml/
-│       └── model.py          # Isolation Forest: entrenar + puntuar (usado por gold.py)
+│   └── fraud_detector/
+│       ├── __init__.py
+│       ├── config.py          # catalogo, schemas, rutas del Volume
+│       ├── ingestion/
+│       │   └── kaggle_loader.py   # descarga/subida (frontera de E/S)
+│       ├── transformations/   # PURO: DataFrame -> DataFrame (testeable)
+│       │   ├── bronze.py
+│       │   ├── silver.py
+│       │   └── gold.py
+│       ├── ml/
+│       │   └── model.py           # Isolation Forest: entrenar + puntuar
+│       └── jobs/              # entrypoints delgados (E/S + orquestacion)
+│           ├── bronze_job.py
+│           ├── silver_job.py
+│           └── gold_job.py
+├── tests/                     # unit tests con pytest + Spark local
+│   ├── conftest.py            # fixture de SparkSession compartida
+│   ├── test_bronze.py
+│   ├── test_silver.py
+│   ├── test_gold.py
+│   └── test_model.py
 └── app/
-    └── streamlit_app.py      # visualización interactiva
+    └── streamlit_app.py       # visualizacion interactiva
 ```
 
 > Nombres tentativos; se ajustan al implementar.
@@ -319,20 +346,72 @@ Todos los puntos previamente abiertos quedaron resueltos (ver §0):
 2. **Descarga:** Opción A — bootstrap local sube el CSV al Volume.
 3. **Alcance ML:** solo `TRANSFER` + `CASH_OUT`.
 4. **Algoritmo:** Isolation Forest (scikit-learn) con muestreo si hace falta.
-5. **Ubicación del modelo:** dentro de `gold.py`, apoyado en `src/ml/model.py`.
+5. **Ubicación del modelo:** dentro de `gold_job.py`, apoyado en `src/fraud_detector/ml/model.py`.
 6. **Persistencia:** Databricks Model Registry (MLflow / Unity Catalog).
 7. **Streamlit:** lee export Parquet de Gold.
 8. **Almacenamiento:** catálogo nuevo `fraud_detector` con schemas `raw/bronze/silver/gold`.
 
 ---
 
-## 17. Próximos pasos
+## 17. Estrategia de pruebas (Unit Testing)
 
-1. Cerrar los **puntos abiertos** de §16.
-2. Crear el scaffolding del repositorio (§11) con `.gitignore`, `requirements.txt`, `databricks.yml`.
-3. Implementar `bootstrap_data.py` (ingesta Kaggle → Volume).
-4. Implementar `bronze.py`, `silver.py`, `gold.py` + `model.py`.
+**Filosofía:** construir por partes y **probar cada pieza antes de asumir que funciona**. Nada se
+integra al pipeline sin validación.
+
+**Decisión clave:** **NO corremos PySpark en local** (sin Java). Por eso las pruebas se dividen en tiers
+según dónde corren.
+
+### Tier 1 — Unit tests locales (pytest, Python puro, sin Java)
+Rápidos, corren en segundos con `pytest`. Cubren la lógica que **no depende de Spark**:
+- **Modelo ML (`ml/model.py`):** trabaja sobre `pandas`/`scikit-learn`. Se prueba su contrato:
+  la salida tiene `anomaly_score` e `is_anomaly`, el score es determinista con `random_state`,
+  e `is_anomaly` respeta el umbral.
+- **Ingesta (`ingestion/kaggle_loader.py`):** con **mocks** (sin descargar de verdad): idempotencia
+  (no re-descargar si el archivo existe) y manejo de credenciales desde `.env`.
+- **Config / helpers puros:** nombres de tablas y rutas construidos correctamente.
+
+```
+pip install -r requirements-dev.txt
+pytest                # corre solo Tier 1 (marca 'spark' excluida por defecto)
+```
+
+### Tier 2 — Pruebas de transformaciones Spark (se ejecutan en Databricks)
+Las transformaciones `bronze/silver/gold` necesitan un `SparkSession`, que **solo existe en el cluster**.
+- Se escriben como `pytest` con la marca `@pytest.mark.spark` y un fixture `spark` que toma la sesión
+  activa del cluster (`SparkSession.builder.getOrCreate()`).
+- Se ejecutan **en Databricks vía CLI**, no en local:
+  ```
+  databricks bundle run run_tests    # job que corre: pytest -m spark
+  ```
+- Prueban la lógica con **DataFrames diminutos en memoria** (no el dataset completo): esquema aplicado,
+  columnas renombradas, duplicados eliminados, `error_balance_*` calculadas bien (incluye casos borde),
+  filtro a `TRANSFER`/`CASH_OUT`, y que la etiqueta no se filtre como feature.
+
+### Tier 3 — Validaciones de datos dentro de los jobs
+Cada job (`*_job.py`) incluye **asserts de calidad** que **fallan el run** si algo está mal:
+conteos de filas > 0, ausencia de nulos en campos clave, y verificación de esquema esperado.
+Así, al correr el pipeline real con `databricks bundle run`, obtenemos validación de extremo a extremo.
+
+### Flujo de validación completo (vía Databricks CLI)
+1. `pytest` local → Tier 1 verde.
+2. `databricks bundle deploy` → sube código + tests al workspace.
+3. `databricks bundle run run_tests` → Tier 2 verde en el cluster.
+4. `databricks bundle run fraud_pipeline` → corre bronze→silver→gold con las validaciones Tier 3.
+
+### Herramientas
+- **`pytest`** como runner (local y en Databricks).
+- **`unittest.mock`** para las fronteras de E/S en Tier 1.
+- Comparación de DataFrames en Tier 2 con `collect()` + aserciones (sin dependencias extra en el cluster).
+
+---
+
+## 18. Próximos pasos
+
+1. Scaffolding del repo (§11): `.gitignore`, `pyproject.toml`, `requirements*.txt`, paquete `fraud_detector`.
+2. Configurar entorno de pruebas (venv + PySpark + pytest) y validar con un test trivial.
+3. Implementar cada capa **con su test**: Bronze → Silver → Gold → Model (rojo → verde por partes).
+4. Implementar `bootstrap_data.py` (ingesta Kaggle → Volume) con mocks en las pruebas.
 5. Definir y desplegar el Job (`databricks bundle deploy` / `run`).
-6. Construir la app Streamlit.
+6. Export Parquet + app Streamlit.
 7. Documentar en el README cómo replicarlo (para los estudiantes).
 ```

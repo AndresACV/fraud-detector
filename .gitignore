@@ -216,3 +216,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- Fraud Detector: proyecto-especifico ----
+# Credenciales
+.databrickscfg
+kaggle.json
+
+# Dataset crudo (no versionar PaySim)
+data/
+*.csv
+*.parquet
+*.zip
+
+# Spark local (generado por PySpark en pruebas)
+spark-warehouse/
+metastore_db/
+derby.log
+
+# MLflow local
+mlruns/
+
+# Databricks CLI / bundles
+.databricks/

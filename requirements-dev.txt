@@ -1,0 +1,8 @@
+# Dependencias para unit tests LOCALES (sin Spark ni Java).
+# Cubren solo logica de Python puro: el modelo (sklearn/pandas) y la ingesta (mocks).
+# Las pruebas de transformaciones Spark se corren en Databricks (ver docs/ARQUITECTURA.md).
+scikit-learn>=1.3
+pandas>=2.0
+numpy>=1.24
+python-dotenv>=1.0
+pytest>=8.0

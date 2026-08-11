@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fraud-detector"
+version = "0.1.0"
+description = "Pipeline medallion (bronze/silver/gold) + deteccion de anomalias sobre PaySim en Databricks"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+# Por defecto (local) se saltan las pruebas marcadas 'spark', que solo corren en Databricks.
+addopts = "-ra -m 'not spark'"
+markers = [
+    "spark: pruebas que requieren SparkSession; se ejecutan en Databricks, no en local",
+]
