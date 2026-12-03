@@ -1,0 +1,47 @@
+name: Deploy Databricks Asset Bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Ambiente de Databricks a desplegar"
+        required: true
+        default: dev
+        type: choice
+        options:
+          - dev
+          - prod
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verificar secret dummy (ejemplo didactico)
+        env:
+          DUMMY_SECRET: ${{ secrets.DUMMY_SECRET }}
+        run: |
+          if [ -z "$DUMMY_SECRET" ]; then
+            echo "DUMMY_SECRET no esta configurado en GitHub Secrets (opcional para este ejemplo)."
+          else
+            echo "DUMMY_SECRET recibido correctamente (longitud: ${#DUMMY_SECRET} caracteres)."
+          fi
+
+      - name: Instalar Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Validar bundle (${{ inputs.target }})
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: databricks bundle validate -t ${{ inputs.target }}
+
+      - name: Desplegar bundle (${{ inputs.target }})
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_TOKEN: ${{ secrets.DATABRICKS_TOKEN }}
+        run: databricks bundle deploy -t ${{ inputs.target }}

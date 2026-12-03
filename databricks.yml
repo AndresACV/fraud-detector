@@ -9,6 +9,12 @@ targets:
     workspace:
       host: https://dbc-930b1420-7969.cloud.databricks.com
 
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-930b1420-7969.cloud.databricks.com
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
 resources:
   jobs:
     # Job de un solo uso: crea catalogo, schemas y volume (usa Default Storage via SQL).
@@ -71,8 +77,9 @@ resources:
             client: "3"
 
   # Databricks App: explorador visual de fraude (Streamlit).
+  # El sufijo ${bundle.target} evita colisiones de nombre entre dev y prod en el mismo workspace.
   apps:
     fraud_explorer:
-      name: fraud-explorer
+      name: fraud-explorer-${bundle.target}
       description: "Radar de Fraude - explorador visual interactivo de PaySim"
       source_code_path: ./app
